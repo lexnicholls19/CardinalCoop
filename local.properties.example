@@ -1,0 +1,9 @@
+## CardinalCoop Local Configuration Template
+# Copy this file to 'local.properties' in the project root and provide your actual values.
+# Do NOT check 'local.properties' into version control.
+
+# Location of the Android SDK (adjust according to your OS and user path)
+# sdk.dir=C\:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
+
+# Google Maps Android SDK API Key
+MAPS_API_KEY=your_google_maps_api_key_here
