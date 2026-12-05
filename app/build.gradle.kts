@@ -18,11 +18,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.cardinalcoop"
+    namespace = "com.lexnicholls.cardinalcoop"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.cardinalcoop"
+        applicationId = "com.lexnicholls.cardinalcoop"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -76,6 +76,7 @@ dependencies {
 
     implementation(libs.maps.compose)
     implementation(libs.play.services.maps)
+    implementation(libs.play.services.location)
 
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
@@ -83,6 +84,10 @@ dependencies {
     implementation(libs.okhttp.logging)
 
     implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

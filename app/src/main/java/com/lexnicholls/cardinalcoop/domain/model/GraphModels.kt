@@ -1,4 +1,4 @@
-package com.example.cardinalcoop.domain.model
+package com.lexnicholls.cardinalcoop.domain.model
 
 import com.google.android.gms.maps.model.LatLng
 

@@ -1,6 +1,6 @@
-package com.example.cardinalcoop.data.network
+package com.lexnicholls.cardinalcoop.data.network
 
-import com.example.cardinalcoop.data.model.NominatimPlace
+import com.lexnicholls.cardinalcoop.data.model.NominatimPlace
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -13,15 +13,16 @@ import java.util.concurrent.TimeUnit
 interface NominatimApiService {
 
     @Headers(
-        "Accept: */*",
-        "User-Agent: CardinalCoopAndroidApp/1.0"
+        "Accept: application/json",
+        "User-Agent: CardinalCoop/1.0 (Android; github.com/lexnicholls19/CardinalCoop)"
     )
     @GET("search")
     suspend fun searchPlaces(
         @Query("q") query: String,
         @Query("format") format: String = "json",
-        @Query("countrycodes") countryCodes: String = "co",
-        @Query("viewbox") viewBox: String = "-74.45,4.90,-73.95,4.45",
+        @Query("accept-language") acceptLanguage: String = "es",
+        @Query("countrycodes") countryCodes: String? = "co",
+        @Query("viewbox") viewBox: String? = null,
         @Query("bounded") bounded: Int = 0,
         @Query("limit") limit: Int = 5,
         @Query("addressdetails") addressDetails: Int = 1
@@ -29,6 +30,7 @@ interface NominatimApiService {
 
     companion object {
         private const val BASE_URL = "https://nominatim.openstreetmap.org/"
+        private const val USER_AGENT = "CardinalCoop/1.0 (Android; github.com/lexnicholls19/CardinalCoop)"
 
         fun create(): NominatimApiService {
             val loggingInterceptor = HttpLoggingInterceptor().apply {
@@ -41,8 +43,8 @@ interface NominatimApiService {
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .addInterceptor { chain ->
                     val request = chain.request().newBuilder()
-                        .header("Accept", "*/*")
-                        .header("User-Agent", "CardinalCoopAndroidApp/1.0")
+                        .header("Accept", "application/json")
+                        .header("User-Agent", USER_AGENT)
                         .build()
                     chain.proceed(request)
                 }

@@ -1,4 +1,4 @@
-package com.example.cardinalcoop.ui.map
+package com.lexnicholls.cardinalcoop.ui.map
 
 object MapStyle {
 

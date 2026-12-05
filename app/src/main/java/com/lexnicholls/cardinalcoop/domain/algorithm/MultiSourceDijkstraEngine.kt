@@ -1,14 +1,13 @@
-package com.example.cardinalcoop.domain.algorithm
+package com.lexnicholls.cardinalcoop.domain.algorithm
 
-import com.example.cardinalcoop.domain.model.MeetingPointResult
-import com.example.cardinalcoop.domain.model.OptimizationCriterion
-import com.example.cardinalcoop.domain.model.OriginInfo
-import com.example.cardinalcoop.domain.model.RoadGraph
-import com.example.cardinalcoop.domain.model.SearchStepState
+import android.util.Log
 import com.google.android.gms.maps.model.LatLng
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import com.lexnicholls.cardinalcoop.domain.model.MeetingPointResult
+import com.lexnicholls.cardinalcoop.domain.model.OptimizationCriterion
+import com.lexnicholls.cardinalcoop.domain.model.OriginInfo
+import com.lexnicholls.cardinalcoop.domain.model.RoadGraph
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.PriorityQueue
 
 data class NodeDist(val nodeId: Long, val distance: Double) : Comparable<NodeDist> {
@@ -17,42 +16,29 @@ data class NodeDist(val nodeId: Long, val distance: Double) : Comparable<NodeDis
 
 object MultiSourceDijkstraEngine {
 
-    private const val MAX_VISUAL_FRONTIER_EDGES = 150
+    private const val TAG = "CardinalGraph"
 
     /**
-     * Executes multi-source Dijkstra step-by-step and emits SearchStepState updates.
-     * Keeps a bounded rolling window of visual frontier segments to prevent OutOfMemory crashes.
+     * Executes multi-source Dijkstra directly in the background (Dispatchers.Default)
+     * without intermediate step emissions or main-thread rendering lag.
      */
-    fun runStepByStepDijkstra(
+    suspend fun calculateMeetingPoint(
         graph: RoadGraph,
         origins: List<OriginInfo>,
-        criterion: OptimizationCriterion,
-        stepDelayMsMsProvider: () -> Long,
-        onComplete: (MeetingPointResult?) -> Unit
-    ): Flow<SearchStepState> = flow {
+        criterion: OptimizationCriterion
+    ): MeetingPointResult? = withContext(Dispatchers.Default) {
         if (graph.isEmpty() || origins.isEmpty()) {
-            onComplete(null)
-            return@flow
+            Log.d(TAG, "Dijkstra abortado: grafo o lista de orígenes vacía.")
+            return@withContext null
         }
 
         val numOrigins = origins.size
+        Log.d(TAG, "Ejecutando Dijkstra puro en segundo plano con $numOrigins orígenes...")
 
-        // Distance maps for each origin: originIndex -> (nodeId -> minDistance)
         val dist = Array(numOrigins) { mutableMapOf<Long, Double>() }
-
-        // Parent pointers for route reconstruction: originIndex -> (nodeId -> parentNodeId)
         val parent = Array(numOrigins) { mutableMapOf<Long, Long?>() }
-
-        // Priority queues for each origin
         val pqs = Array(numOrigins) { PriorityQueue<NodeDist>() }
 
-        // Visual rolling window of frontier edges per origin to prevent OOM
-        val exploredEdgesMap = mutableMapOf<Int, MutableList<Pair<LatLng, LatLng>>>()
-        for (i in 0 until numOrigins) {
-            exploredEdgesMap[i] = mutableListOf()
-        }
-
-        // Initialize queues for each origin
         for (i in 0 until numOrigins) {
             val startNodeId = origins[i].snappedNodeId
             dist[i][startNodeId] = 0.0
@@ -63,10 +49,9 @@ object MultiSourceDijkstraEngine {
         var bestMeetingNodeId: Long? = null
         var bestMeetingScore = Double.MAX_VALUE
         var totalSteps = 0
-        var batchStepCounter = 0
+        var stopReason = "Cola de prioridad vacía (Búsqueda exhaustiva finalizada)"
 
         while (pqs.any { it.isNotEmpty() }) {
-            // Pick origin with smallest current distance at queue front
             var minOriginIndex = -1
             var minQueueDist = Double.MAX_VALUE
 
@@ -87,23 +72,6 @@ object MultiSourceDijkstraEngine {
 
             if (dU > (dist[currentOrigin][uId] ?: Double.MAX_VALUE)) continue
 
-            // Add explored segment to rolling window (capped to prevent OOM)
-            val pId = parent[currentOrigin][uId]
-            if (pId != null) {
-                val pNode = graph.nodes[pId]
-                val uNode = graph.nodes[uId]
-                if (pNode != null && uNode != null) {
-                    val list = exploredEdgesMap[currentOrigin]
-                    if (list != null) {
-                        if (list.size >= MAX_VISUAL_FRONTIER_EDGES) {
-                            list.removeAt(0)
-                        }
-                        list.add(Pair(pNode.latLng, uNode.latLng))
-                    }
-                }
-            }
-
-            // Check if uId reached by all origins
             var reachedByAll = true
             for (i in 0 until numOrigins) {
                 if (!dist[i].containsKey(uId)) {
@@ -120,7 +88,6 @@ object MultiSourceDijkstraEngine {
                 }
             }
 
-            // Early exit if best candidate exists and all active queue heads exceed best candidate score
             if (bestMeetingNodeId != null && criterion == OptimizationCriterion.MINIMAX_DISTANCE) {
                 var canImprove = false
                 for (i in 0 until numOrigins) {
@@ -130,10 +97,12 @@ object MultiSourceDijkstraEngine {
                         break
                     }
                 }
-                if (!canImprove) break
+                if (!canImprove) {
+                    stopReason = "Parada temprana (Umbral óptimo Minimax alcanzado)"
+                    break
+                }
             }
 
-            // Expand edges
             val edges = graph.adjacency[uId] ?: emptyList()
             for (edge in edges) {
                 val vId = edge.targetNodeId
@@ -148,30 +117,9 @@ object MultiSourceDijkstraEngine {
             }
 
             totalSteps++
-            batchStepCounter++
-
-            // Emit updates every 50 steps for smooth 60 FPS performance without memory lag
-            if (batchStepCounter >= 50) {
-                batchStepCounter = 0
-                val candidateLatLng = bestMeetingNodeId?.let { graph.nodes[it]?.latLng }
-                val stepState = SearchStepState(
-                    exploredEdgesPerOrigin = exploredEdgesMap.mapValues { it.value.toList() },
-                    currentCandidateLatLng = candidateLatLng,
-                    expandedCount = totalSteps,
-                    progressRatio = (totalSteps / (graph.nodes.size.toFloat() * numOrigins)).coerceIn(0f, 1f)
-                )
-                emit(stepState)
-
-                val delayMs = stepDelayMsMsProvider()
-                if (delayMs > 0) {
-                    delay(delayMs)
-                }
-            }
         }
 
-        // Final candidate search across all graph nodes
         if (bestMeetingNodeId == null) {
-            // First try nodes reached by all origins
             for (nodeId in graph.nodes.keys) {
                 var reachedAll = true
                 for (i in 0 until numOrigins) {
@@ -189,7 +137,6 @@ object MultiSourceDijkstraEngine {
                 }
             }
 
-            // Fallback: If no single node is reached by ALL origins, pick the node reached by maximum number of origins
             if (bestMeetingNodeId == null) {
                 var maxOriginsReached = 0
                 for (nodeId in graph.nodes.keys) {
@@ -214,6 +161,13 @@ object MultiSourceDijkstraEngine {
             }
         }
 
+        for (i in 0 until numOrigins) {
+            val count = dist[i].size
+            val label = if (i < 26) ('A' + i).toString() else "${i + 1}"
+            Log.d(TAG, "Origen $label exploró $count nodos en total.")
+        }
+        Log.d(TAG, "Dijkstra finalizado en segundo plano. Motivo: $stopReason | Pasos procesados: $totalSteps")
+
         val result = if (bestMeetingNodeId != null) {
             val meetingNode = graph.nodes[bestMeetingNodeId]!!
             val individualDistances = mutableMapOf<Int, Double>()
@@ -223,7 +177,6 @@ object MultiSourceDijkstraEngine {
                 val distMeters = dist[i][bestMeetingNodeId] ?: 0.0
                 individualDistances[i] = distMeters
 
-                // Reconstruct route path backwards from meeting node to start node
                 val routePath = mutableListOf<LatLng>()
                 var current: Long? = bestMeetingNodeId
                 while (current != null) {
@@ -250,7 +203,13 @@ object MultiSourceDijkstraEngine {
             null
         }
 
-        onComplete(result)
+        if (result != null) {
+            Log.d(TAG, "Punto de encuentro central asignado: nodeId=${result.meetingNodeId}, latLng=${result.meetingLatLng} | Distancia total acumulada: ${String.format("%.1f", result.totalDistanceMeters)} m | Distancia máxima individual: ${String.format("%.1f", result.maxDistanceMeters)} m")
+        } else {
+            Log.d(TAG, "Dijkstra no encontró un punto de encuentro accesible entre todos los orígenes.")
+        }
+
+        return@withContext result
     }
 
     private fun computeScore(

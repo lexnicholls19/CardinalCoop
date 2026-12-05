@@ -1,10 +1,15 @@
-package com.example.cardinalcoop.ui.map
+package com.lexnicholls.cardinalcoop.ui.map
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.location.LocationManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,13 +38,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,12 +58,10 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -78,20 +83,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.cardinalcoop.data.model.NominatimPlace
-import com.example.cardinalcoop.domain.model.MeetingPointResult
-import com.example.cardinalcoop.domain.model.OptimizationCriterion
-import com.example.cardinalcoop.domain.model.SearchStatus
-import com.example.cardinalcoop.ui.theme.CyberBgDark
-import com.example.cardinalcoop.ui.theme.CyberPrimary
-import com.example.cardinalcoop.ui.theme.CyberSecondary
-import com.example.cardinalcoop.ui.theme.CyberSurfaceDark
-import com.example.cardinalcoop.ui.theme.CyberSurfaceVariant
-import com.example.cardinalcoop.ui.theme.CyberTextPrimary
-import com.example.cardinalcoop.ui.theme.CyberTextSecondary
-import com.example.cardinalcoop.ui.theme.OriginNeonColors
-import com.example.cardinalcoop.ui.viewmodel.MeetingPointViewModel
-import com.example.cardinalcoop.ui.viewmodel.NamedOrigin
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.BitmapDescriptor
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
@@ -99,6 +93,7 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.tasks.CancellationTokenSource
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapUiSettings
@@ -106,6 +101,20 @@ import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
+import com.lexnicholls.cardinalcoop.data.model.NominatimPlace
+import com.lexnicholls.cardinalcoop.domain.model.MeetingPointResult
+import com.lexnicholls.cardinalcoop.domain.model.OptimizationCriterion
+import com.lexnicholls.cardinalcoop.domain.model.SearchStatus
+import com.lexnicholls.cardinalcoop.ui.theme.CyberBgDark
+import com.lexnicholls.cardinalcoop.ui.theme.CyberPrimary
+import com.lexnicholls.cardinalcoop.ui.theme.CyberSecondary
+import com.lexnicholls.cardinalcoop.ui.theme.CyberSurfaceDark
+import com.lexnicholls.cardinalcoop.ui.theme.CyberSurfaceVariant
+import com.lexnicholls.cardinalcoop.ui.theme.CyberTextPrimary
+import com.lexnicholls.cardinalcoop.ui.theme.CyberTextSecondary
+import com.lexnicholls.cardinalcoop.ui.theme.OriginNeonColors
+import com.lexnicholls.cardinalcoop.ui.viewmodel.MeetingPointViewModel
+import com.lexnicholls.cardinalcoop.ui.viewmodel.NamedOrigin
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,14 +125,32 @@ fun MeetingPointMapScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
 
     // Default map position: Bogotá / Mosquera (4.6533, -74.0836)
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(LatLng(4.6533, -74.0836), 13f)
     }
 
-    val mapProperties = remember {
+    fun checkLocationPermission(): Boolean {
+        val fineLocationGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseLocationGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fineLocationGranted || coarseLocationGranted
+    }
+
+    var hasLocationPermission by remember { mutableStateOf(checkLocationPermission()) }
+
+    LaunchedEffect(Unit) {
+        hasLocationPermission = checkLocationPermission()
+    }
+
+    val mapProperties = remember(hasLocationPermission) {
         MapProperties(
+            isMyLocationEnabled = hasLocationPermission,
             mapStyleOptions = try {
                 MapStyleOptions(MapStyle.DARK_MAP_STYLE)
             } catch (_: Exception) {
@@ -134,50 +161,114 @@ fun MeetingPointMapScreen(
 
     var showSettingsSheet by remember { mutableStateOf(false) }
 
-    fun centerOnDeviceLocation() {
-        try {
-            val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            val hasGps = locationManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
-            val hasNetwork = locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true
+    fun getCurrentViewBox(): String? {
+        val bounds = cameraPositionState.projection?.visibleRegion?.latLngBounds ?: return null
+        val minLon = bounds.southwest.longitude
+        val maxLat = bounds.northeast.latitude
+        val maxLon = bounds.northeast.longitude
+        val minLat = bounds.southwest.latitude
+        return "$minLon,$maxLat,$maxLon,$minLat"
+    }
 
-            var lastKnownLocation: android.location.Location? = null
-            if (locationManager != null) {
-                if (hasGps) {
-                    lastKnownLocation = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+    @SuppressLint("MissingPermission")
+    fun fetchAndCenterLocation(addAsOrigin: Boolean = false) {
+        val fineLocationGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val coarseLocationGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (fineLocationGranted || coarseLocationGranted) {
+            hasLocationPermission = true
+            viewModel.setIsFetchingLocation(true)
+
+            fusedLocationClient.lastLocation
+                .addOnSuccessListener { lastLoc ->
+                    if (lastLoc != null) {
+                        val userLatLng = LatLng(lastLoc.latitude, lastLoc.longitude)
+                        viewModel.updateUserLocation(userLatLng)
+                        coroutineScope.launch {
+                            cameraPositionState.animate(
+                                CameraUpdateFactory.newLatLngZoom(userLatLng, 15f)
+                            )
+                        }
+                        if (addAsOrigin) {
+                            viewModel.addCurrentLocationAsOrigin("Mi ubicación", userLatLng)
+                        }
+                        viewModel.setIsFetchingLocation(false)
+                    } else {
+                        val cancellationTokenSource = CancellationTokenSource()
+                        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cancellationTokenSource.token)
+                            .addOnSuccessListener { currentLoc ->
+                                val userLatLng = if (currentLoc != null) LatLng(currentLoc.latitude, currentLoc.longitude) else LatLng(4.6533, -74.0836)
+                                viewModel.updateUserLocation(userLatLng)
+                                coroutineScope.launch {
+                                    cameraPositionState.animate(
+                                        CameraUpdateFactory.newLatLngZoom(userLatLng, 15f)
+                                    )
+                                }
+                                if (addAsOrigin) {
+                                    viewModel.addCurrentLocationAsOrigin("Mi ubicación", userLatLng)
+                                }
+                                viewModel.setIsFetchingLocation(false)
+                            }
+                            .addOnFailureListener {
+                                viewModel.setIsFetchingLocation(false)
+                            }
+                    }
                 }
-                if (lastKnownLocation == null && hasNetwork) {
-                    lastKnownLocation = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                .addOnFailureListener {
+                    viewModel.setIsFetchingLocation(false)
                 }
-            }
+        }
+    }
 
-            val targetLatLng = if (lastKnownLocation != null) {
-                LatLng(lastKnownLocation.latitude, lastKnownLocation.longitude)
-            } else {
-                LatLng(4.6533, -74.0836) // Fallback: Bogotá/Mosquera
-            }
+    // Permission Launcher for Location
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        hasLocationPermission = granted
+        if (granted) {
+            fetchAndCenterLocation(addAsOrigin = false)
+        }
+    }
 
-            coroutineScope.launch {
-                cameraPositionState.animate(
-                    CameraUpdateFactory.newLatLngZoom(targetLatLng, 15f)
+    fun requestLocationPermissionAndCenter(addAsOrigin: Boolean = false) {
+        val isGranted = checkLocationPermission()
+        hasLocationPermission = isGranted
+
+        if (isGranted) {
+            fetchAndCenterLocation(addAsOrigin)
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
                 )
-            }
-        } catch (_: SecurityException) {
-            coroutineScope.launch {
-                cameraPositionState.animate(
-                    CameraUpdateFactory.newLatLngZoom(LatLng(4.6533, -74.0836), 14f)
-                )
-            }
+            )
         }
     }
 
     // Auto fit camera whenever user origins list changes or search result is found
-    LaunchedEffect(uiState.userOrigins) {
-        if (uiState.userOrigins.isNotEmpty()) {
+    LaunchedEffect(uiState.userOrigins, uiState.searchStatus) {
+        val foundResult = (uiState.searchStatus as? SearchStatus.Found)?.result
+        if (foundResult != null && uiState.userOrigins.isNotEmpty()) {
             val builder = LatLngBounds.builder()
             uiState.userOrigins.forEach { builder.include(it.latLng) }
-            (uiState.searchStatus as? SearchStatus.Found)?.result?.meetingLatLng?.let {
-                builder.include(it)
+            builder.include(foundResult.meetingLatLng)
+            try {
+                cameraPositionState.animate(
+                    CameraUpdateFactory.newLatLngBounds(builder.build(), 120)
+                )
+            } catch (_: Exception) {
             }
+        } else if (uiState.userOrigins.isNotEmpty()) {
+            val builder = LatLngBounds.builder()
+            uiState.userOrigins.forEach { builder.include(it.latLng) }
             try {
                 if (uiState.userOrigins.size == 1) {
                     cameraPositionState.animate(
@@ -189,7 +280,6 @@ fun MeetingPointMapScreen(
                     )
                 }
             } catch (_: Exception) {
-                // If bounds are equal or map not laid out yet
             }
         }
     }
@@ -204,29 +294,9 @@ fun MeetingPointMapScreen(
                 zoomControlsEnabled = false,
                 myLocationButtonEnabled = false
             ),
-            onMapClick = { } // Map click point addition disabled
+            onMapClick = { }
         ) {
-            // 1. Draw Explored Edges per Origin (Dijkstra Expansion Fronts with Cyberpunk Glow)
-            val stepState = uiState.stepState
-            stepState.exploredEdgesPerOrigin.forEach { (originIdx, segments) ->
-                val baseColorHex = OriginNeonColors[originIdx % OriginNeonColors.size]
-                val composeColor = Color(baseColorHex)
-
-                segments.forEach { (start, end) ->
-                    Polyline(
-                        points = listOf(start, end),
-                        color = composeColor.copy(alpha = 0.35f),
-                        width = 10f
-                    )
-                    Polyline(
-                        points = listOf(start, end),
-                        color = composeColor,
-                        width = 4f
-                    )
-                }
-            }
-
-            // 2. Draw Final Optimal Routes (when found)
+            // 1. Draw Final Optimal Routes (when found)
             (uiState.searchStatus as? SearchStatus.Found)?.result?.let { result ->
                 result.optimalRoutes.forEach { (originIdx, routePath) ->
                     if (routePath.size >= 2) {
@@ -255,18 +325,7 @@ fun MeetingPointMapScreen(
                 )
             }
 
-            // 3. Current Dijkstra Search Front Candidate Marker
-            stepState.currentCandidateLatLng?.let { candidate ->
-                if (uiState.searchStatus is SearchStatus.Simulating) {
-                    Marker(
-                        state = MarkerState(position = candidate),
-                        title = "Explorando...",
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN)
-                    )
-                }
-            }
-
-            // 4. Draw User Origin Markers (A, B, C...)
+            // 2. Draw User Origin Markers (A, B, C...)
             uiState.userOrigins.forEachIndexed { index, namedOrigin ->
                 val colorHex = OriginNeonColors[index % OriginNeonColors.size]
                 val label = getOriginLabel(index)
@@ -285,22 +344,65 @@ fun MeetingPointMapScreen(
             searchQuery = uiState.searchQuery,
             searchResults = uiState.searchResults,
             isSearching = uiState.isSearching,
+            isFetchingLocation = uiState.isFetchingLocation,
             activeRowIndex = uiState.activeRowIndex,
-            onQueryChanged = { query, rowIdx -> viewModel.onSearchQueryChanged(query, rowIdx) },
-            onPerformSearch = { q -> viewModel.performSearch(q) },
+            onQueryChanged = { query, rowIdx ->
+                viewModel.onSearchQueryChanged(query, rowIdx, getCurrentViewBox())
+            },
+            onPerformSearch = { q ->
+                viewModel.performSearch(q, getCurrentViewBox())
+            },
             onSuggestionSelected = { place -> viewModel.selectSuggestion(place) },
             onClearQuery = { viewModel.clearSearchQuery() },
             onRemoveOrigin = { idx -> viewModel.removeOrigin(idx) },
             onClearAll = { viewModel.clearOrigins() },
+            onUseMyLocation = {
+                if (!uiState.isFetchingLocation) {
+                    requestLocationPermissionAndCenter(addAsOrigin = true)
+                }
+            },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 40.dp, start = 16.dp, end = 16.dp)
         )
 
-        // --- ERROR BANNER ---
+        // --- STATUS LOADING INDICATOR CARD ---
+        uiState.statusMessage?.let { statusText ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CyberSurfaceDark.copy(alpha = 0.95f)),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyberPrimary.copy(alpha = 0.5f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 220.dp, start = 16.dp, end = 16.dp)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        color = CyberPrimary,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = statusText,
+                        color = CyberTextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // --- ERROR BANNER / SNACKBAR ---
         uiState.errorMessage?.let { errorText ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 220.dp, start = 16.dp, end = 16.dp)
@@ -333,11 +435,23 @@ fun MeetingPointMapScreen(
         ) {
             // My Location FAB (ABOVE Settings FAB)
             FloatingActionButton(
-                onClick = { centerOnDeviceLocation() },
+                onClick = {
+                    if (!uiState.isFetchingLocation) {
+                        requestLocationPermissionAndCenter(addAsOrigin = false)
+                    }
+                },
                 containerColor = CyberSurfaceVariant,
                 contentColor = CyberPrimary
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "Centrar en mi ubicación")
+                if (uiState.isFetchingLocation) {
+                    CircularProgressIndicator(
+                        color = CyberPrimary,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(Icons.Default.MyLocation, contentDescription = "Centrar en mi ubicación")
+                }
             }
 
             // Speed / Settings FAB
@@ -361,16 +475,21 @@ fun MeetingPointMapScreen(
             }
 
             // Start Dijkstra Search FAB (Requires >= 2 points)
+            val isCalculating = uiState.searchStatus is SearchStatus.LoadingGraph || uiState.searchStatus is SearchStatus.Simulating
+            val isPlayEnabled = uiState.userOrigins.size >= 2 && !isCalculating
+
             FloatingActionButton(
-                onClick = { viewModel.startMeetingSearch() },
-                containerColor = if (uiState.userOrigins.size >= 2) CyberPrimary else CyberSurfaceVariant,
-                contentColor = if (uiState.userOrigins.size >= 2) CyberBgDark else CyberTextSecondary
+                onClick = {
+                    if (isPlayEnabled) {
+                        viewModel.startMeetingSearch()
+                    }
+                },
+                containerColor = if (isPlayEnabled) CyberPrimary else CyberSurfaceVariant,
+                contentColor = if (isPlayEnabled) CyberBgDark else CyberTextSecondary
             ) {
-                if (uiState.searchStatus is SearchStatus.LoadingGraph ||
-                    uiState.searchStatus is SearchStatus.Simulating
-                ) {
+                if (isCalculating) {
                     CircularProgressIndicator(
-                        color = CyberBgDark,
+                        color = CyberPrimary,
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp
                     )
@@ -420,6 +539,7 @@ private fun TopSearchBarSection(
     searchQuery: String,
     searchResults: List<NominatimPlace>,
     isSearching: Boolean,
+    isFetchingLocation: Boolean,
     activeRowIndex: Int?,
     onQueryChanged: (String, Int?) -> Unit,
     onPerformSearch: (String?) -> Unit,
@@ -427,6 +547,7 @@ private fun TopSearchBarSection(
     onClearQuery: () -> Unit,
     onRemoveOrigin: (Int) -> Unit,
     onClearAll: () -> Unit,
+    onUseMyLocation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -434,62 +555,89 @@ private fun TopSearchBarSection(
             // --- 1. INITIAL PILL STATE (0 points added) ---
             ElevatedCard(
                 colors = CardDefaults.elevatedCardColors(containerColor = CyberSurfaceDark),
-                shape = CircleShape,
+                shape = RoundedCornerShape(24.dp),
                 elevation = CardDefaults.elevatedCardElevation(defaultElevation = 8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = CyberPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = CyberPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Buscar dirección o lugar...",
-                                style = TextStyle(color = CyberTextSecondary, fontSize = 15.sp)
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Buscar dirección o lugar...",
+                                    style = TextStyle(color = CyberTextSecondary, fontSize = 15.sp)
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { onQueryChanged(it, null) },
+                                textStyle = TextStyle(color = CyberTextPrimary, fontSize = 15.sp),
+                                cursorBrush = SolidColor(CyberPrimary),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { onQueryChanged(it, null) },
-                            textStyle = TextStyle(color = CyberTextPrimary, fontSize = 15.sp),
-                            cursorBrush = SolidColor(CyberPrimary),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onPerformSearch(null) }),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+
+                        if (isSearching) {
+                            CircularProgressIndicator(
+                                color = CyberPrimary,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onPerformSearch(null) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Buscar", tint = CyberPrimary)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            IconButton(
+                                onClick = onClearQuery,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = CyberTextSecondary)
+                            }
+                        }
                     }
 
-                    if (isSearching) {
-                        CircularProgressIndicator(
-                            color = CyberPrimary,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onPerformSearch(null) },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = "Buscar", tint = CyberPrimary)
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        IconButton(
-                            onClick = onClearQuery,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = CyberTextSecondary)
-                        }
-                    }
+                    // Chip "Usar mi ubicación"
+                    Spacer(modifier = Modifier.height(6.dp))
+                    AssistChip(
+                        onClick = onUseMyLocation,
+                        label = {
+                            if (isFetchingLocation) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        color = CyberPrimary,
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Obteniendo ubicación...", color = CyberPrimary, fontSize = 12.sp)
+                                }
+                            } else {
+                                Text("📍 Usar mi ubicación", color = CyberPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = CyberSurfaceVariant.copy(alpha = 0.8f)
+                        ),
+                        border = AssistChipDefaults.assistChipBorder(enabled = true, borderColor = CyberPrimary.copy(alpha = 0.5f))
+                    )
                 }
             }
         } else {
@@ -513,11 +661,31 @@ private fun TopSearchBarSection(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.5.sp
                         )
-                        IconButton(
-                            onClick = onClearAll,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Limpiar todo", tint = CyberTextSecondary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AssistChip(
+                                onClick = onUseMyLocation,
+                                label = {
+                                    if (isFetchingLocation) {
+                                        CircularProgressIndicator(
+                                            color = CyberPrimary,
+                                            modifier = Modifier.size(10.dp),
+                                            strokeWidth = 1.5.dp
+                                        )
+                                    } else {
+                                        Text("📍 Mi ubicación", color = CyberPrimary, fontSize = 11.sp)
+                                    }
+                                },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = CyberSurfaceVariant),
+                                border = AssistChipDefaults.assistChipBorder(enabled = true, borderColor = CyberPrimary.copy(alpha = 0.4f)),
+                                modifier = Modifier.height(28.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            IconButton(
+                                onClick = onClearAll,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar todo", tint = CyberTextSecondary)
+                            }
                         }
                     }
 

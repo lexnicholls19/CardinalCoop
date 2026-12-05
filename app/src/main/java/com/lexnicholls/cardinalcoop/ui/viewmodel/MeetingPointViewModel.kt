@@ -1,20 +1,22 @@
-package com.example.cardinalcoop.ui.viewmodel
+package com.lexnicholls.cardinalcoop.ui.viewmodel
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.cardinalcoop.data.model.NominatimPlace
-import com.example.cardinalcoop.data.network.NominatimApiService
-import com.example.cardinalcoop.data.network.OverpassRepository
-import com.example.cardinalcoop.domain.algorithm.MultiSourceDijkstraEngine
-import com.example.cardinalcoop.domain.graph.GraphBuilder
-import com.example.cardinalcoop.domain.model.MeetingPointResult
-import com.example.cardinalcoop.domain.model.OptimizationCriterion
-import com.example.cardinalcoop.domain.model.OriginInfo
-import com.example.cardinalcoop.domain.model.RoadGraph
-import com.example.cardinalcoop.domain.model.SearchStatus
-import com.example.cardinalcoop.domain.model.SearchStepState
-import com.example.cardinalcoop.ui.theme.OriginNeonColors
 import com.google.android.gms.maps.model.LatLng
+import com.lexnicholls.cardinalcoop.data.model.NominatimPlace
+import com.lexnicholls.cardinalcoop.data.network.GeocoderRepository
+import com.lexnicholls.cardinalcoop.data.network.OverpassRepository
+import com.lexnicholls.cardinalcoop.domain.algorithm.MultiSourceDijkstraEngine
+import com.lexnicholls.cardinalcoop.domain.graph.GraphBuilder
+import com.lexnicholls.cardinalcoop.domain.model.MeetingPointResult
+import com.lexnicholls.cardinalcoop.domain.model.OptimizationCriterion
+import com.lexnicholls.cardinalcoop.domain.model.OriginInfo
+import com.lexnicholls.cardinalcoop.domain.model.RoadGraph
+import com.lexnicholls.cardinalcoop.domain.model.SearchStatus
+import com.lexnicholls.cardinalcoop.domain.model.SearchStepState
+import com.lexnicholls.cardinalcoop.ui.theme.OriginNeonColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,7 +30,8 @@ import kotlinx.coroutines.withContext
 data class NamedOrigin(
     val id: String = java.util.UUID.randomUUID().toString(),
     val name: String,
-    val latLng: LatLng
+    val latLng: LatLng,
+    val isCurrentLocation: Boolean = false
 )
 
 data class MeetingPointUiState(
@@ -38,19 +41,23 @@ data class MeetingPointUiState(
     val searchStatus: SearchStatus = SearchStatus.Idle,
     val stepState: SearchStepState = SearchStepState(),
     val criterion: OptimizationCriterion = OptimizationCriterion.MIN_SUM_DISTANCE,
-    val animationSpeedMs: Long = 10L, // Delay per step in ms
+    val animationSpeedMs: Long = 10L,
     val speedMultiplier: Float = 5.0f,
     val searchQuery: String = "",
     val searchResults: List<NominatimPlace> = emptyList(),
     val isSearching: Boolean = false,
-    val activeRowIndex: Int? = null, // Index of row being typed in (null = active new row at end)
+    val activeRowIndex: Int? = null,
+    val userLocation: LatLng? = null,
+    val isFetchingLocation: Boolean = false,
+    val statusMessage: String? = null,
     val errorMessage: String? = null
 )
 
-class MeetingPointViewModel(
-    private val overpassRepository: OverpassRepository = OverpassRepository(),
-    private val nominatimApiService: NominatimApiService = NominatimApiService.create()
-) : ViewModel() {
+class MeetingPointViewModel @JvmOverloads constructor(
+    application: Application,
+    private val geocoderRepository: GeocoderRepository = GeocoderRepository(application),
+    private val overpassRepository: OverpassRepository = OverpassRepository()
+) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(MeetingPointUiState())
     val uiState: StateFlow<MeetingPointUiState> = _uiState.asStateFlow()
@@ -58,7 +65,43 @@ class MeetingPointViewModel(
     private var simulationJob: Job? = null
     private var searchJob: Job? = null
 
-    fun onSearchQueryChanged(query: String, rowIndex: Int? = null) {
+    fun updateUserLocation(location: LatLng) {
+        _uiState.update { it.copy(userLocation = location) }
+    }
+
+    fun setIsFetchingLocation(fetching: Boolean) {
+        _uiState.update { it.copy(isFetchingLocation = fetching) }
+    }
+
+    fun addCurrentLocationAsOrigin(customName: String = "Mi ubicación", location: LatLng? = null) {
+        val loc = location ?: _uiState.value.userLocation ?: return
+        cancelSimulation()
+
+        val currentOrigins = _uiState.value.userOrigins.toMutableList()
+        val existingIndex = currentOrigins.indexOfFirst { it.isCurrentLocation || it.name == "Mi ubicación" }
+
+        if (existingIndex != -1) {
+            currentOrigins[existingIndex] = currentOrigins[existingIndex].copy(
+                name = customName,
+                latLng = loc,
+                isCurrentLocation = true
+            )
+        } else {
+            currentOrigins.add(NamedOrigin(name = customName, latLng = loc, isCurrentLocation = true))
+        }
+
+        _uiState.update {
+            it.copy(
+                userOrigins = currentOrigins,
+                snappedOrigins = emptyList(),
+                searchStatus = SearchStatus.Idle,
+                stepState = SearchStepState(),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onSearchQueryChanged(query: String, rowIndex: Int? = null, currentViewBox: String? = null) {
         _uiState.update { it.copy(searchQuery = query, activeRowIndex = rowIndex) }
         searchJob?.cancel()
 
@@ -71,7 +114,10 @@ class MeetingPointViewModel(
             _uiState.update { it.copy(isSearching = true) }
             delay(400) // Debounce 400ms
             try {
-                val results = nominatimApiService.searchPlaces(query = query.trim())
+                val results = geocoderRepository.searchPlaces(
+                    query = query.trim(),
+                    viewBoxString = currentViewBox
+                )
                 _uiState.update { it.copy(searchResults = results) }
             } catch (_: Exception) {
                 _uiState.update { it.copy(searchResults = emptyList()) }
@@ -81,7 +127,7 @@ class MeetingPointViewModel(
         }
     }
 
-    fun performSearch(queryToSearch: String? = null) {
+    fun performSearch(queryToSearch: String? = null, currentViewBox: String? = null) {
         val q = queryToSearch ?: _uiState.value.searchQuery
         if (q.trim().length < 2) return
 
@@ -89,7 +135,10 @@ class MeetingPointViewModel(
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isSearching = true) }
             try {
-                val results = nominatimApiService.searchPlaces(query = q.trim())
+                val results = geocoderRepository.searchPlaces(
+                    query = q.trim(),
+                    viewBoxString = currentViewBox
+                )
                 _uiState.update { it.copy(searchResults = results) }
                 if (results.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
@@ -237,6 +286,21 @@ class MeetingPointViewModel(
         }
 
         val origins = namedOrigins.map { it.latLng }
+
+        // Bounding Box & Safe Distance Validation (> 35 km)
+        val maxDistMeters = GraphBuilder.computeMaxDistanceMeters(origins)
+        if (maxDistMeters > GraphBuilder.MAX_SAFE_DISTANCE_METERS) {
+            val distKm = String.format("%.1f", maxDistMeters / 1000.0)
+            _uiState.update {
+                it.copy(
+                    searchStatus = SearchStatus.Idle,
+                    statusMessage = null,
+                    errorMessage = "Las ubicaciones están demasiado lejos ($distKm km > 35 km de diámetro) para descargar la red vial completa. Acerca los puntos para continuar."
+                )
+            }
+            return
+        }
+
         cancelSimulation()
 
         simulationJob = viewModelScope.launch(Dispatchers.IO) {
@@ -244,16 +308,18 @@ class MeetingPointViewModel(
                 _uiState.update {
                     it.copy(
                         searchStatus = SearchStatus.LoadingGraph,
+                        statusMessage = "Descargando red vial...",
                         errorMessage = null,
                         stepState = SearchStepState()
                     )
                 }
 
-                val bbox = GraphBuilder.computeBoundingBox(origins, paddingRatio = 0.25)
+                val bbox = GraphBuilder.computeBoundingBox(origins, minPaddingDegrees = 0.015)
                 if (bbox == null) {
                     _uiState.update {
                         it.copy(
                             searchStatus = SearchStatus.Error("Error al calcular el área del mapa."),
+                            statusMessage = null,
                             errorMessage = "Área inválida."
                         )
                     }
@@ -264,13 +330,13 @@ class MeetingPointViewModel(
                     _uiState.update {
                         it.copy(
                             searchStatus = SearchStatus.Idle,
-                            errorMessage = "El área seleccionada es muy grande. Acerca las ubicaciones para evitar descargas masivas."
+                            statusMessage = null,
+                            errorMessage = "El área seleccionada excede el tamaño máximo seguro. Acerca las ubicaciones."
                         )
                     }
                     return@launch
                 }
 
-                val maxDistMeters = GraphBuilder.computeMaxDistanceMeters(origins)
                 val query = GraphBuilder.buildOverpassQuery(bbox, maxDistMeters)
                 val response = overpassRepository.fetchRoadNetwork(query)
                 val graph = GraphBuilder.parseOverpassResponse(response)
@@ -279,25 +345,38 @@ class MeetingPointViewModel(
                     _uiState.update {
                         it.copy(
                             searchStatus = SearchStatus.Error("No se encontraron vías de tránsito en la zona."),
+                            statusMessage = null,
                             errorMessage = "No se encontraron vías navegables en OpenStreetMap para este sector."
                         )
                     }
                     return@launch
                 }
 
+                val largestComponentNodes = GraphBuilder.findLargestComponentNodes(graph)
+
                 val originInfos = mutableListOf<OriginInfo>()
                 for (i in origins.indices) {
                     val latLng = origins[i]
-                    val snappedId = GraphBuilder.snapToNearestNode(latLng, graph)
+                    val snapResult = GraphBuilder.snapToNearestNodeWithDistance(latLng, graph, allowedNodes = largestComponentNodes)
+                    val snappedId = snapResult?.first
+                    val snapDistMeters = snapResult?.second ?: 0.0
+
                     if (snappedId == null) {
+                        Log.d("CardinalGraph", "Snapping fallido para origen $i (${namedOrigins[i].name})")
                         _uiState.update {
                             it.copy(
                                 searchStatus = SearchStatus.Error("No se pudo conectar el punto $i al grafo vial."),
+                                statusMessage = null,
                                 errorMessage = "Punto ${namedOrigins[i].name} demasiado alejado de las calles."
                             )
                         }
                         return@launch
                     }
+
+                    val outgoingEdges = graph.adjacency[snappedId]?.size ?: 0
+                    val originLabel = if (i < 26) ('A' + i).toString() else "${i + 1}"
+                    Log.d("CardinalGraph", "Snapping Origen $originLabel (${namedOrigins[i].name}): enganchado a nodeId=$snappedId (Componente Conexo Principal) | Distancia pin-nodo: ${String.format("%.1f", snapDistMeters)} m | Aristas salientes: $outgoingEdges")
+
                     val colorHex = OriginNeonColors[i % OriginNeonColors.size]
                     originInfos.add(
                         OriginInfo(
@@ -313,41 +392,32 @@ class MeetingPointViewModel(
                     it.copy(
                         roadGraph = graph,
                         snappedOrigins = originInfos,
-                        searchStatus = SearchStatus.Simulating(0f)
+                        searchStatus = SearchStatus.Simulating(0.5f),
+                        statusMessage = "Calculando punto medio..."
                     )
                 }
 
-                var finalResult: MeetingPointResult? = null
-
-                MultiSourceDijkstraEngine.runStepByStepDijkstra(
+                // Run MultiSourceDijkstra directly on Dispatchers.Default (pure background computation)
+                val finalResult = MultiSourceDijkstraEngine.calculateMeetingPoint(
                     graph = graph,
                     origins = originInfos,
-                    criterion = _uiState.value.criterion,
-                    stepDelayMsMsProvider = { _uiState.value.animationSpeedMs },
-                    onComplete = { result ->
-                        finalResult = result
-                    }
-                ).collect { stepState ->
-                    _uiState.update { state ->
-                        state.copy(
-                            stepState = stepState,
-                            searchStatus = SearchStatus.Simulating(stepState.progressRatio)
-                        )
-                    }
-                }
+                    criterion = _uiState.value.criterion
+                )
 
                 withContext(Dispatchers.Main) {
                     if (finalResult != null) {
                         _uiState.update {
                             it.copy(
-                                searchStatus = SearchStatus.Found(finalResult!!),
-                                stepState = SearchStepState() // Clear frontier lines after completion to free memory
+                                searchStatus = SearchStatus.Found(finalResult),
+                                statusMessage = null,
+                                stepState = SearchStepState()
                             )
                         }
                     } else {
                         _uiState.update {
                             it.copy(
                                 searchStatus = SearchStatus.Error("No hay ruta conectada entre los puntos."),
+                                statusMessage = null,
                                 errorMessage = "No se encontró un punto de encuentro accesible por la red vial."
                             )
                         }
@@ -359,6 +429,7 @@ class MeetingPointViewModel(
                     _uiState.update {
                         it.copy(
                             searchStatus = SearchStatus.Error(e.localizedMessage ?: "Error de red u Overpass"),
+                            statusMessage = null,
                             errorMessage = "Error descargando red vial de OpenStreetMap: ${e.localizedMessage}"
                         )
                     }
