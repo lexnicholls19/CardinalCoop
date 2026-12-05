@@ -1,4 +1,4 @@
-package com.example.cardinalcoop.data.model
+package com.lexnicholls.cardinalcoop.data.model
 
 import com.google.gson.annotations.SerializedName
 
